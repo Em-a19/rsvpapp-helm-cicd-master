@@ -1,32 +1,50 @@
 pipeline {
+
   agent {
+
     kubernetes {
-      label 'jenkins-agent'
+
       defaultContainer 'docker'
 
       yaml """
 apiVersion: v1
 kind: Pod
+
 spec:
+
+  serviceAccountName: jenkins
+
   containers:
+
   - name: docker
     image: docker:24.0
     command:
     - cat
     tty: true
+    env:
+    - name: DOCKER_HOST
+      value: tcp://localhost:2375
 
   - name: dind
     image: docker:24.0-dind
     securityContext:
       privileged: true
+    env:
+    - name: DOCKER_TLS_CERTDIR
+      value: ""
 
   - name: tools
     image: argoproj/argo-cd-ci-builder:v1.0.0
     command:
     - cat
     tty: true
+
+  - name: jnlp
+    image: jenkins/inbound-agent:latest
+    args: ['\$(JENKINS_SECRET)', '\$(JENKINS_NAME)']
 """
     }
+
   }
 
   environment {
@@ -57,52 +75,13 @@ spec:
 
           docker push ${IMAGE_REPO}:${GIT_COMMIT}
           '''
+
         }
+
       }
+
     }
 
-
-    stage('Update Helm') {
-
-      environment {
-        GIT_CREDS = credentials('github')
-        HELM_GIT_REPO_URL = "https://github.com/Em-a19/rsvpapp-helm-cicd-master.git"
-        GIT_REPO_EMAIL = "awspruebas967@gmail.com"
-        GIT_REPO_BRANCH = "main"
-      }
-
-      steps {
-
-        container('tools') {
-
-          sh '''
-          git clone ${HELM_GIT_REPO_URL}
-
-          git config --global user.email "${GIT_REPO_EMAIL}"
-          git config --global user.name "jenkins"
-
-          wget https://github.com/mikefarah/yq/releases/download/v4.9.6/yq_linux_amd64.tar.gz
-          tar xvf yq_linux_amd64.tar.gz
-          mv yq_linux_amd64 /usr/bin/yq
-          chmod +x /usr/bin/yq
-          '''
-
-          dir("rsvpapp-helm-cicd-master") {
-
-            sh '''
-            git checkout ${GIT_REPO_BRANCH}
-
-            yq eval '.image.repository = env(IMAGE_REPO)' -i values.yaml
-            yq eval '.image.tag = env(GIT_COMMIT)' -i values.yaml
-
-            git add values.yaml
-            git commit -m "Update image ${GIT_COMMIT}"
-
-            git push https://${GIT_CREDS_USR}:${GIT_CREDS_PSW}@github.com/Em-a19/rsvpapp-helm-cicd-master.git
-            '''
-          }
-        }
-      }
-    }
   }
+
 }

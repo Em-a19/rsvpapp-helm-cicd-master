@@ -1,88 +1,108 @@
 pipeline {
-    agent {
-      kubernetes  {
-            label 'jenkins-slave'
-             defaultContainer 'jnlp'
+  agent {
+    kubernetes {
+      label 'jenkins-agent'
+      defaultContainer 'docker'
+
       yaml """
 apiVersion: v1
 kind: Pod
 spec:
   containers:
-  - name: dind
-    image: docker:18.09-dind
-    securityContext:
-      privileged: true
   - name: docker
-    env:
-    - name: DOCKER_HOST
-      value: 127.0.0.1
-    image: docker:18.09
+    image: docker:24.0
     command:
     - cat
     tty: true
+
+  - name: dind
+    image: docker:24.0-dind
+    securityContext:
+      privileged: true
+
   - name: tools
     image: argoproj/argo-cd-ci-builder:v1.0.0
     command:
     - cat
     tty: true
 """
-        }
     }
-  environment {
-      IMAGE_REPO = "em19/rsvp"
-      // Instead of DOCKERHUB_USER, use your Dockerhub name
   }
+
+  environment {
+    IMAGE_REPO = "em19/rsvp"
+  }
+
   stages {
-    stage('Build') {
+
+    stage('Build Image') {
+
       environment {
         DOCKERHUB_CREDS = credentials('dockerhub')
       }
+
       steps {
+
         container('docker') {
-          sh "echo ${env.GIT_COMMIT}"
-          // Build new image
-          sh "until docker container ls; do sleep 3; done && docker image build -t  ${env.IMAGE_REPO}:${env.GIT_COMMIT} ."
-          // Publish new image
-          sh "docker login --username $DOCKERHUB_CREDS_USR --password $DOCKERHUB_CREDS_PSW && docker image push ${env.IMAGE_REPO}:${env.GIT_COMMIT}"
+
+          sh '''
+          echo "Commit:"
+          echo $GIT_COMMIT
+
+          docker version
+
+          docker build -t ${IMAGE_REPO}:${GIT_COMMIT} .
+
+          echo $DOCKERHUB_CREDS_PSW | docker login -u $DOCKERHUB_CREDS_USR --password-stdin
+
+          docker push ${IMAGE_REPO}:${GIT_COMMIT}
+          '''
         }
       }
     }
-    stage('Deploy') {
+
+
+    stage('Update Helm') {
+
       environment {
         GIT_CREDS = credentials('github')
-        HELM_GIT_REPO_URL = "github.com/Em-a19/rsvpapp-helm-cicd-master"
-        GIT_REPO_EMAIL = 'awspruebas967@gmail.com'
+        HELM_GIT_REPO_URL = "https://github.com/Em-a19/rsvpapp-helm-cicd-master.git"
+        GIT_REPO_EMAIL = "awspruebas967@gmail.com"
         GIT_REPO_BRANCH = "main"
-          
-       // Update above variables with your user details
       }
+
       steps {
+
         container('tools') {
-            sh "git clone https://${env.HELM_GIT_REPO_URL}"
-            sh "git config --global user.email ${env.GIT_REPO_EMAIL}"
-             // install yq
-            sh "wget https://github.com/mikefarah/yq/releases/download/v4.9.6/yq_linux_amd64.tar.gz"
-            sh "tar xvf yq_linux_amd64.tar.gz"
-            sh "mv yq_linux_amd64 /usr/bin/yq"
-            sh "git checkout -b main"
+
+          sh '''
+          git clone ${HELM_GIT_REPO_URL}
+
+          git config --global user.email "${GIT_REPO_EMAIL}"
+          git config --global user.name "jenkins"
+
+          wget https://github.com/mikefarah/yq/releases/download/v4.9.6/yq_linux_amd64.tar.gz
+          tar xvf yq_linux_amd64.tar.gz
+          mv yq_linux_amd64 /usr/bin/yq
+          chmod +x /usr/bin/yq
+          '''
+
           dir("rsvpapp-helm-cicd-master") {
-              sh "git checkout ${env.GIT_REPO_BRANCH}"
-            //install done
-            sh '''#!/bin/bash
-              echo $GIT_REPO_EMAIL
-              echo $GIT_COMMIT
-              ls -lth
-              yq eval '.image.repository = env(IMAGE_REPO)' -i values.yaml
-              yq eval '.image.tag = env(GIT_COMMIT)' -i values.yaml
-              cat values.yaml
-              pwd
-              git add values.yaml
-              git commit -m 'Triggered Build'
-              git push https://$GIT_CREDS_USR:$GIT_CREDS_PSW@github.com/$GIT_CREDS_USR/rsvpapp-helm-cicd.git
+
+            sh '''
+            git checkout ${GIT_REPO_BRANCH}
+
+            yq eval '.image.repository = env(IMAGE_REPO)' -i values.yaml
+            yq eval '.image.tag = env(GIT_COMMIT)' -i values.yaml
+
+            git add values.yaml
+            git commit -m "Update image ${GIT_COMMIT}"
+
+            git push https://${GIT_CREDS_USR}:${GIT_CREDS_PSW}@github.com/Em-a19/rsvpapp-helm-cicd-master.git
             '''
           }
         }
       }
-    }   
+    }
   }
 }
